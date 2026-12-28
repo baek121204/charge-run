@@ -1,0 +1,274 @@
+package com.baek.chargerun;
+
+import android.app.*;
+import android.content.*;
+import android.graphics.*;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.*;
+import android.view.*;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.text.SimpleDateFormat;
+import java.util.*;
+
+public class MainActivity extends Activity {
+    static final int ACCENT = 0xFFB6FF3B, BG = 0xFF111214, CARD = 0xFF1E2024;
+    JSONArray chargers;
+    LinearLayout root;
+    String newId;
+    ImageView preview;
+    int screen; // 0 홈, 1 기록 목록, 2 충전 중
+    final Handler handler = new Handler(Looper.getMainLooper());
+    JSONObject current;
+    long start;
+    double sum, max, maxTemp;
+    int count, startPct, endPct;
+    final ArrayList<Float> points = new ArrayList<>();
+    TextView big, info;
+    View graph;
+
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        try { chargers = new JSONArray(getPreferences(0).getString("data", "[]")); }
+        catch (JSONException e) { chargers = new JSONArray(); }
+        home();
+    }
+    void save() { getPreferences(0).edit().putString("data", chargers.toString()).apply(); }
+    int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    void page(String title) {
+        ScrollView s = new ScrollView(this);
+        s.setBackgroundColor(BG);
+        root = new LinearLayout(this);
+        root.setOrientation(1);
+        root.setPadding(dp(20), dp(24), dp(20), dp(24));
+        s.addView(root);
+        setContentView(s);
+        text(root, title, 28, Color.WHITE);
+    }
+    TextView text(ViewGroup p, String s, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(size);
+        t.setTextColor(color);
+        t.setPadding(0, dp(4), 0, dp(4));
+        p.addView(t);
+        return t;
+    }
+    void button(String s, Runnable r) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextSize(17);
+        b.setTextColor(BG);
+        b.setBackground(round(ACCENT));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(54));
+        lp.topMargin = dp(12);
+        root.addView(b, lp);
+        b.setOnClickListener(v -> r.run());
+    }
+    GradientDrawable round(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(16));
+        return g;
+    }
+    LinearLayout card() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(1);
+        c.setBackground(round(CARD));
+        c.setPadding(dp(16), dp(14), dp(16), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(12);
+        root.addView(c, lp);
+        return c;
+    }
+    File photo(String id) { return new File(getFilesDir(), id + ".jpg"); }
+    ImageView image(ViewGroup p, String id) {
+        ImageView v = new ImageView(this);
+        v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        if (photo(id).exists()) v.setImageBitmap(BitmapFactory.decodeFile(photo(id).getPath()));
+        p.addView(v, new LinearLayout.LayoutParams(-1, dp(160)));
+        return v;
+    }
+
+    void home() {
+        screen = 0;
+        page("⚡ 내 충전기");
+        for (int i = 0; i < chargers.length(); i++) {
+            JSONObject c = chargers.optJSONObject(i);
+            JSONArray runs = c.optJSONArray("runs");
+            double best = 0, total = 0;
+            for (int j = 0; j < runs.length(); j++) {
+                best = Math.max(best, runs.optJSONObject(j).optDouble("max"));
+                total += runs.optJSONObject(j).optDouble("avg");
+            }
+            LinearLayout k = card();
+            image(k, c.optString("id"));
+            text(k, c.optString("name"), 21, Color.WHITE);
+            text(k, "표시 " + c.optString("watt") + "W · " + c.optString("cable"), 14, Color.GRAY);
+            text(k, runs.length() == 0 ? "아직 기록 없음" : String.format("%d회 · 평균 %.1fW · 최고 %.1fW",
+                    runs.length(), total / runs.length(), best), 16, ACCENT);
+            k.setOnClickListener(v -> detail(c));
+        }
+        button("+ 충전기 등록", this::register);
+    }
+
+    void register() {
+        newId = "c" + System.currentTimeMillis();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(1);
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText name = field(box, "이름 (예: 삼성 25W)");
+        EditText watt = field(box, "충전기에 적힌 최대 W");
+        watt.setInputType(2);
+        EditText cable = field(box, "케이블 이름");
+        Button pick = new Button(this);
+        pick.setText("📷 사진 고르기");
+        box.addView(pick);
+        preview = image(box, newId);
+        pick.setOnClickListener(v -> startActivityForResult(
+                new Intent(Intent.ACTION_GET_CONTENT).setType("image/*"), 1));
+        ScrollView s = new ScrollView(this);
+        s.addView(box);
+        new AlertDialog.Builder(this).setTitle("충전기 등록").setView(s)
+            .setNegativeButton("취소", null)
+            .setPositiveButton("저장", (d, w) -> {
+                try {
+                    String n = name.getText().toString().trim();
+                    chargers.put(new JSONObject().put("id", newId)
+                        .put("name", n.isEmpty() ? "내 충전기" : n)
+                        .put("watt", watt.getText().toString())
+                        .put("cable", cable.getText().toString())
+                        .put("runs", new JSONArray()));
+                    save();
+                    home();
+                } catch (JSONException e) { toast("저장 실패"); }
+            }).show();
+    }
+    EditText field(ViewGroup p, String hint) {
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setSingleLine();
+        p.addView(e);
+        return e;
+    }
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        if (res != RESULT_OK || data == null) return;
+        Uri uri = data.getData();
+        try (FileOutputStream out = new FileOutputStream(photo(newId))) {
+            Bitmap bm = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), uri),
+                (d, i, src) -> {
+                    d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    int w = i.getSize().getWidth(), h = i.getSize().getHeight();
+                    d.setTargetSampleSize(Math.max(1, Math.max(w, h) / 1000));
+                });
+            bm.compress(Bitmap.CompressFormat.JPEG, 85, out);
+            preview.setImageBitmap(bm);
+        } catch (IOException e) { toast("사진을 불러오지 못했어요"); }
+    }
+
+    void detail(JSONObject c) {
+        screen = 1;
+        current = c;
+        page(c.optString("name"));
+        image(root, c.optString("id"));
+        button("▶ 충전 시작", this::begin);
+        JSONArray runs = c.optJSONArray("runs");
+        for (int i = runs.length() - 1; i >= 0; i--) {
+            JSONObject r = runs.optJSONObject(i);
+            LinearLayout k = card();
+            text(k, new SimpleDateFormat("M월 d일 HH:mm").format(new Date(r.optLong("t"))), 14, Color.GRAY);
+            text(k, String.format("%d%% → %d%% · %d분", r.optInt("s"), r.optInt("e"), r.optLong("dur") / 60), 18, Color.WHITE);
+            text(k, String.format("평균 %.1fW · 최고 %.1fW · %.1f℃",
+                    r.optDouble("avg"), r.optDouble("max"), r.optDouble("temp")), 15, ACCENT);
+        }
+        button("충전기 삭제", () -> new AlertDialog.Builder(this).setMessage("충전기와 기록을 모두 지울까요?")
+            .setNegativeButton("취소", null)
+            .setPositiveButton("삭제", (d, w) -> {
+                for (int i = 0; i < chargers.length(); i++)
+                    if (chargers.optJSONObject(i) == c) chargers.remove(i);
+                photo(c.optString("id")).delete();
+                save();
+                home();
+            }).show());
+    }
+
+    Intent battery() { return registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED)); }
+
+    void begin() {
+        if (battery().getIntExtra("plugged", 0) == 0) { toast("충전기를 먼저 연결하세요"); return; }
+        screen = 2;
+        start = System.currentTimeMillis();
+        sum = max = maxTemp = 0;
+        count = 0;
+        points.clear();
+        startPct = endPct = battery().getIntExtra("level", 0);
+        page(current.optString("name"));
+        big = text(root, "0.0 W", 64, ACCENT);
+        info = text(root, "", 18, Color.WHITE);
+        graph = new View(this) {
+            final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            @Override protected void onDraw(Canvas cv) {
+                p.setColor(ACCENT);
+                p.setStrokeWidth(dp(3));
+                float top = (float) Math.max(max, 1);
+                int n = points.size();
+                for (int i = 1; i < n; i++)
+                    cv.drawLine((i - 1f) * getWidth() / (n - 1), getHeight() * (1 - points.get(i - 1) / top),
+                            (float) i * getWidth() / (n - 1), getHeight() * (1 - points.get(i) / top), p);
+            }
+        };
+        root.addView(graph, new LinearLayout.LayoutParams(-1, dp(180)));
+        button("■ 종료하고 저장", this::finishRun);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        handler.post(tick);
+    }
+
+    final Runnable tick = new Runnable() {
+        @Override public void run() {
+            Intent i = battery();
+            if (i.getIntExtra("plugged", 0) == 0) { finishRun(); return; }
+            BatteryManager bm = (BatteryManager) getSystemService(BATTERY_SERVICE);
+            double a = Math.abs((double) bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW));
+            a /= a < 20000 ? 1000 : 1000000; // 기기마다 단위(mA, µA)가 달라요
+            double w = a * i.getIntExtra("voltage", 0) / 1000;
+            double temp = i.getIntExtra("temperature", 0) / 10.0;
+            if (i.getIntExtra("status", 0) == BatteryManager.BATTERY_STATUS_DISCHARGING) w = 0;
+            endPct = i.getIntExtra("level", 0);
+            sum += w;
+            count++;
+            max = Math.max(max, w);
+            maxTemp = Math.max(maxTemp, temp);
+            points.add((float) w);
+            long sec = (System.currentTimeMillis() - start) / 1000;
+            big.setText(String.format("%.1f W", w));
+            info.setText(String.format("⏱ %d:%02d   🔋 %d%%   🌡 %.1f℃\n평균 %.1fW · 최고 %.1fW",
+                    sec / 60, sec % 60, endPct, temp, sum / count, max));
+            graph.invalidate();
+            handler.postDelayed(this, 2000);
+        }
+    };
+
+    void finishRun() {
+        handler.removeCallbacks(tick);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (count > 0) try {
+            current.getJSONArray("runs").put(new JSONObject().put("t", start)
+                .put("dur", (System.currentTimeMillis() - start) / 1000)
+                .put("s", startPct).put("e", endPct)
+                .put("avg", sum / count).put("max", max).put("temp", maxTemp));
+            save();
+        } catch (JSONException e) { toast("저장 실패"); }
+        detail(current);
+    }
+
+    @Override public void onBackPressed() {
+        if (screen == 2) finishRun();
+        else if (screen == 1) home();
+        else super.onBackPressed();
+    }
+}
